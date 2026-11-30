@@ -151,7 +151,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     config = load_config()
     await update.effective_message.reply_text(
         "✅ You are subscribed to MEXC USDT perpetual futures gainer alerts!\n"
-        f"Rolling 24h gain (1-minute candles) ≥ {config.min_gain_percent}%, "
+        f"Current day gain ≥ {config.min_gain_percent}%, "
         f"turnover ≥ ${config.min_turnover_usdt:,.0f}, "
         f"OI/turnover ≥ {config.min_oi_turnover_ratio:.0%}."
         + (f" Maximum OI/turnover: {config.max_oi_turnover_ratio:.0%}."
@@ -165,7 +165,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "Scanner commands:\n"
         "/settings — show current scanner settings\n"
-        "/set_gain <percent> — minimum rolling 24h gain\n"
+        "/set_gain <percent> — minimum current day gain\n"
         "/set_turnover <USDT> — minimum 24h turnover\n"
         "/set_min_oi_ratio <ratio> — minimum OI/turnover (0.10 = 10%)\n"
         "/set_max_oi_ratio <ratio|off> — maximum ratio or disable it\n"
@@ -262,25 +262,24 @@ def number(value):
 
 
 def fetch_reference_price(symbol, timestamp):
-    """Approximate price 24h before the ticker with that minute's opening price."""
+    """Approximate price at the start of the current UTC day with that day's opening price."""
     timestamp = number(timestamp)
     if timestamp < 86_400_000:
         raise ValueError("Invalid ticker timestamp in milliseconds")
-    target = int(timestamp / 1000) - 86_400
-    minute = target // 60 * 60
+    day_start = int(timestamp / 1000) // 86_400 * 86_400
     # Sequential requests stay below the documented 20 requests / 2 seconds.
     time.sleep(0.12)
     data = fetch_payload(f"kline/{quote(symbol, safe='')}",
-                         {"interval": "Min1", "start": minute, "end": minute + 60})
+                         {"interval": "Day1", "start": day_start, "end": day_start + 86_400})
     if not isinstance(data, dict):
         raise ValueError("Invalid candle response")
     times, opens = data.get("time"), data.get("open")
     if (not isinstance(times, list) or not isinstance(opens, list)
             or len(times) != len(opens)):
         raise ValueError("Invalid candle arrays")
-    matches = [price for stamp, price in zip(times, opens) if number(stamp) == minute]
+    matches = [price for stamp, price in zip(times, opens) if number(stamp) == day_start]
     if len(matches) != 1:
-        raise ValueError("Missing or duplicate 24h reference candle")
+        raise ValueError("Missing or duplicate current day reference candle")
     price = number(matches[0])
     if price <= 0:
         raise ValueError("Invalid reference price")
@@ -343,7 +342,7 @@ def format_alert(coin):
     url = f"https://www.mexc.com/futures/{quote(coin['symbol'], safe='')}"
     return (
         f"🚀 <b>MEXC FUTURES GAINER</b>\n\n🔥 <b>{symbol}</b>\n"
-        f"Rolling 24h Gain (1m): {coin['gain']:+.2f}%\n"
+        f"Current Day Gain: {coin['gain']:+.2f}%\n"
         f"24h Turnover: ${coin['turnover']:,.0f}\n"
         f"Open Interest: ${coin['oi']:,.0f}\n"
         f"OI / Turnover: {coin['ratio']:.1%}\n"
