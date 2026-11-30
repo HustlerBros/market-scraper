@@ -3,7 +3,7 @@
 Scans public MEXC market data every 60 seconds and sends Telegram alerts for active
 USDT perpetual futures matching all of these defaults:
 
-- Rolling 24h gain ≥ 50% (one-minute candle approximation).
+- Current day gain ≥ 50%.
 - 24h turnover ≥ 1,000,000 USDT.
 - Open-interest notional / 24h turnover ≥ 10%.
 
@@ -12,10 +12,9 @@ Alerts are ordered by gain and include turnover, OI, OI/turnover, funding rate,
 last price, and a futures link. No MEXC API key is needed.
 
 Gain is `(lastPrice / referencePrice - 1) × 100`. The reference is the opening
-price of the `Min1` candle containing the ticker timestamp minus 24 hours; its
-minute boundary is up to 59.999 seconds earlier than the target. This avoids
-depending on the ticker's timezone-based `riseFallRate` and is not an exact
-trade-by-trade 24-hour return. See the [MEXC K-line API documentation](https://mexcdevelop.github.io/apidocs/contract_v1_en/#k-line-data).
+price of the current UTC day (`Day1` candle starting at 00:00:00 UTC). This avoids
+depending on the ticker's timezone-based `riseFallRate` and focuses on current
+day gain. See the [MEXC K-line API documentation](https://mexcdevelop.github.io/apidocs/contract_v1_en/#k-line-data).
 Contracts must pass turnover and OI filters before a historical request is made.
 Historical requests are paced below 10 per second; scans can take longer than
 the configured interval and do not overlap. Missing history (including newly
@@ -45,7 +44,7 @@ is replaced by market scanning; old announcement records are left intact.
 | `TG_BOT_TOKEN` | required | Telegram bot token |
 | `TG_ADMIN_IDS` | unset | Comma-separated Telegram user IDs allowed to change scanner settings |
 | `SCRAPE_INTERVAL` | `60` | Seconds between scans |
-| `MIN_GAIN_PERCENT` | `50` | Minimum rolling 24h percentage gain (1m approximation) |
+| `MIN_GAIN_PERCENT` | `50` | Minimum current day percentage gain |
 | `MIN_TURNOVER_USDT` | `1000000` | Minimum 24h turnover |
 | `MIN_OI_TURNOVER_RATIO` | `0.10` | Minimum OI/turnover ratio (10%) |
 | `MAX_OI_TURNOVER_RATIO` | unset | Optional upper ratio, e.g. `1.50` for 150% |
@@ -56,7 +55,7 @@ Telegram commands:
 | Command | Example | Effect |
 | --- | --- | --- |
 | `/settings` | `/settings` | Show current saved settings |
-| `/set_gain` | `/set_gain 50` | Minimum rolling 24h gain percent |
+| `/set_gain` | `/set_gain 50` | Minimum current day gain percent |
 | `/set_turnover` | `/set_turnover 1000000` | Minimum 24h turnover in USDT |
 | `/set_min_oi_ratio` | `/set_min_oi_ratio 0.10` | Minimum OI/turnover ratio |
 | `/set_max_oi_ratio` | `/set_max_oi_ratio off` | Optional maximum ratio; `off` disables it |
