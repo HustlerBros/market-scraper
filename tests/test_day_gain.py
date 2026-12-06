@@ -13,7 +13,7 @@ DAY_START = (TIMESTAMP // 1000) // 86400 * 86400
 CONTRACT = dict(symbol="ABC_USDT", quoteCoin="USDT", settleCoin="USDT",
                 futureType=1, state=0, contractSize="0.1")
 TICKER = dict(symbol="ABC_USDT", lastPrice="2.25", amount24="1000000",
-              holdVol="600000", fundingRate="0", timestamp=TIMESTAMP)
+              holdVol="600000", fundingRate="0.0003", timestamp=TIMESTAMP)
 
 
 @pytest.fixture
@@ -40,8 +40,9 @@ def test_current_day_gain_ignores_timezone_fields(candle_api, fields):
     coins, evaluated = scanner.select_gainers([TICKER | fields], [CONTRACT])
     assert coins[0]["gain"] == 80
     assert evaluated == {"ABC_USDT"}
-    assert scanner.select_gainers([TICKER | fields | {"lastPrice": "1.874875"}], [CONTRACT]) == (
-        [], {"ABC_USDT"})
+    assert scanner.select_gainers(
+        [TICKER | fields | {"lastPrice": "1.499875", "holdVol": "700000"}], [CONTRACT]
+    ) == ([], {"ABC_USDT"})
 
 
 @pytest.mark.parametrize("data", [None, {}, {"time": [], "open": []},
@@ -62,6 +63,12 @@ def test_failed_history_preserves_alert_state(candle_api):
 
 def test_liquidity_filter_avoids_history_requests(candle_api):
     assert scanner.select_gainers([TICKER | {"amount24": "999999"}], [CONTRACT]) == (
+        [], {"ABC_USDT"})
+    candle_api.assert_not_called()
+
+
+def test_funding_filter_avoids_history_requests(candle_api):
+    assert scanner.select_gainers([TICKER | {"fundingRate": "0.0002"}], [CONTRACT]) == (
         [], {"ABC_USDT"})
     candle_api.assert_not_called()
 
