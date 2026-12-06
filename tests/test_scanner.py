@@ -10,7 +10,7 @@ from src import mexc_futures_scraper as scanner
 CONTRACT = dict(symbol="ABC_USDT", quoteCoin="USDT", settleCoin="USDT", futureType=1,
                 state=0, contractSize="0.1")
 TICKER = dict(symbol="ABC_USDT", lastPrice="2.25", amount24="1125000", holdVol="500000",
-              riseFallRate="0.6", fundingRate="0.0001", timestamp=1789113090723)
+              riseFallRate="0.6", fundingRate="0.0003", timestamp=1789113090723)
 
 
 @pytest.fixture(autouse=True)
@@ -24,13 +24,36 @@ def test_thresholds_and_contract_units():
     assert coins[0]["oi"] == Decimal("112500")
     assert coins[0]["ratio"] == Decimal("0.10")
     assert coins[0]["gain"] == 80
-    assert coins[0]["funding"] == Decimal("0.01")
+    assert coins[0]["funding"] == Decimal("0.03")
 
 
-@pytest.mark.parametrize("changes", [dict(lastPrice="1.874875", holdVol="600000"), dict(amount24="999999"),
-                                    dict(holdVol="499999"), dict(amount24="0")])
+def test_default_config_values():
+    config = scanner.default_config()
+    assert config.min_gain_percent == Decimal("20")
+    assert config.min_abs_funding_percent == Decimal("0.02")
+
+
+@pytest.mark.parametrize("changes", [dict(lastPrice="1.499875", holdVol="751000"), dict(amount24="999999"),
+                                    dict(holdVol="499999"), dict(amount24="0"),
+                                    dict(fundingRate="0.0002"), dict(fundingRate="-0.0002"),
+                                    dict(fundingRate="0.0001"), dict(fundingRate="0")])
 def test_below_thresholds(changes):
     assert scanner.select_gainers([TICKER | changes], [CONTRACT]) == ([], {"ABC_USDT"})
+
+
+def test_funding_filter_allows_negative_and_can_be_disabled(monkeypatch):
+    coins, _ = scanner.select_gainers([TICKER | dict(fundingRate="-0.0003")], [CONTRACT])
+    assert len(coins) == 1
+    assert coins[0]["funding"] == Decimal("-0.03")
+    monkeypatch.setattr(scanner, "MIN_ABS_FUNDING_PERCENT", None)
+    assert len(scanner.select_gainers([TICKER | dict(fundingRate="0")], [CONTRACT])[0]) == 1
+
+
+def test_min_gain_20_percent_boundary():
+    qualifies = TICKER | dict(lastPrice="1.5", holdVol="750000")  # gain = 20%, oi = 112500, ratio = 0.10
+    coins, _ = scanner.select_gainers([qualifies], [CONTRACT])
+    assert len(coins) == 1
+    assert coins[0]["gain"] == Decimal("20")
 
 
 @pytest.mark.parametrize("changes", [dict(futureType=2), dict(state=3), dict(settleCoin="BTC"),
@@ -127,3 +150,39 @@ def test_scan_failure_does_not_deliver(monkeypatch):
     monkeypatch.setattr(scanner, "deliver_alerts", delivery)
     asyncio.run(scanner.scrape_loop(SimpleNamespace(application=None)))
     delivery.assert_not_called()
+
+
+def test_settings_command_includes_values_and_telegram_instructions(tmp_path, monkeypatch):
+    monkeypatch.setattr(scanner, "DB_PATH", str(tmp_path / "scanner.db"))
+    scanner.init_db()
+    reply = AsyncMock()
+    update = SimpleNamespace(effective_message=SimpleNamespace(reply_text=reply))
+    asyncio.run(scanner.settings_command(update, SimpleNamespace()))
+    text = reply.call_args.args[0]
+    assert "Minimum gain: 20%" in text
+    assert "Minimum |funding|: > 0.02%" in text
+    for command in ("/set_gain", "/set_turnover", "/set_min_oi_ratio",
+                    "/set_max_oi_ratio", "/set_funding", "/set_interval"):
+        assert command in text
+
+
+def test_set_funding_command_persists_and_validates(tmp_path, monkeypatch):
+    monkeypatch.setattr(scanner, "DB_PATH", str(tmp_path / "scanner.db"))
+    monkeypatch.setattr(scanner, "ADMIN_IDS", frozenset({"42"}))
+    scanner.init_db()
+    reply = AsyncMock()
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=42),
+                             effective_message=SimpleNamespace(reply_text=reply))
+
+    asyncio.run(scanner.set_setting(update, SimpleNamespace(args=["0.05"]), "set_funding"))
+    assert scanner.load_config().min_abs_funding_percent == Decimal("0.05")
+    assert "Minimum |funding|: > 0.05%" in reply.call_args.args[0]
+
+    asyncio.run(scanner.set_setting(update, SimpleNamespace(args=["off"]), "set_funding"))
+    assert scanner.load_config().min_abs_funding_percent is None
+    assert "Minimum |funding|: off" in reply.call_args.args[0]
+
+    for bad in ("-0.01", "101", "NaN", "bad"):
+        asyncio.run(scanner.set_setting(update, SimpleNamespace(args=[bad]), "set_funding"))
+        assert "Invalid value" in reply.call_args.args[0]
+        assert scanner.load_config().min_abs_funding_percent is None

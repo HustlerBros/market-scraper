@@ -3,9 +3,10 @@
 Scans public MEXC market data every 60 seconds and sends Telegram alerts for active
 USDT perpetual futures matching all of these defaults:
 
-- Current day gain ≥ 50%.
+- Current day gain ≥ 20%.
 - 24h turnover ≥ 1,000,000 USDT.
 - Open-interest notional / 24h turnover ≥ 10%.
+- Absolute funding rate > 0.02%.
 
 Open-interest notional is `holdVol × contractSize × lastPrice`, in USDT.
 Alerts are ordered by gain and include turnover, OI, OI/turnover, funding rate,
@@ -44,24 +45,26 @@ is replaced by market scanning; old announcement records are left intact.
 | `TG_BOT_TOKEN` | required | Telegram bot token |
 | `TG_ADMIN_IDS` | unset | Comma-separated Telegram user IDs allowed to change scanner settings |
 | `SCRAPE_INTERVAL` | `60` | Seconds between scans |
-| `MIN_GAIN_PERCENT` | `50` | Minimum current day percentage gain |
+| `MIN_GAIN_PERCENT` | `20` | Minimum current day percentage gain |
 | `MIN_TURNOVER_USDT` | `1000000` | Minimum 24h turnover |
 | `MIN_OI_TURNOVER_RATIO` | `0.10` | Minimum OI/turnover ratio (10%) |
 | `MAX_OI_TURNOVER_RATIO` | unset | Optional upper ratio, e.g. `1.50` for 150% |
+| `MIN_ABS_FUNDING_PERCENT` | `0.02` | Minimum absolute funding rate percent (`|funding| > value`); `off` disables it |
 | `DB_PATH` | `data/mexc_futures.db` in repo | SQLite database location |
 
 Telegram commands:
 
 | Command | Example | Effect |
 | --- | --- | --- |
-| `/settings` | `/settings` | Show current saved settings |
-| `/set_gain` | `/set_gain 50` | Minimum current day gain percent |
+| `/settings` | `/settings` | Show current saved settings and how to update them |
+| `/set_gain` | `/set_gain 20` | Minimum current day gain percent |
 | `/set_turnover` | `/set_turnover 1000000` | Minimum 24h turnover in USDT |
 | `/set_min_oi_ratio` | `/set_min_oi_ratio 0.10` | Minimum OI/turnover ratio |
 | `/set_max_oi_ratio` | `/set_max_oi_ratio off` | Optional maximum ratio; `off` disables it |
+| `/set_funding` | `/set_funding 0.02` | Minimum absolute funding rate percent; `off` disables it |
 | `/set_interval` | `/set_interval 60` | Scan interval in seconds (10–86400) |
 
-The five setting commands are available only to IDs in `TG_ADMIN_IDS`. Values are
+The six setting commands are available only to IDs in `TG_ADMIN_IDS`. Values are
 validated before they are saved; interval changes apply immediately.
 
 The first scan alerts on currently qualifying contracts unless already sent that UTC

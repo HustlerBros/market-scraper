@@ -24,11 +24,15 @@ API_BASE = "https://api.mexc.com/api/v1/contract"
 BOT_TOKEN = os.getenv("TG_BOT_TOKEN")
 SCRAPE_INTERVAL = int(os.getenv("SCRAPE_INTERVAL", "60"))
 HEALTH_PATH = Path("/tmp/mexc-scanner-health")
-MIN_GAIN_PERCENT = Decimal(os.getenv("MIN_GAIN_PERCENT", "50"))
+MIN_GAIN_PERCENT = Decimal(os.getenv("MIN_GAIN_PERCENT", "20"))
 MIN_TURNOVER_USDT = Decimal(os.getenv("MIN_TURNOVER_USDT", "1000000"))
 MIN_OI_TURNOVER_RATIO = Decimal(os.getenv("MIN_OI_TURNOVER_RATIO", "0.10"))
 MAX_OI_TURNOVER_RATIO = (
     Decimal(os.environ["MAX_OI_TURNOVER_RATIO"]) if os.getenv("MAX_OI_TURNOVER_RATIO") else None
+)
+_raw_min_abs_funding = (os.getenv("MIN_ABS_FUNDING_PERCENT") or "0.02").strip()
+MIN_ABS_FUNDING_PERCENT = (
+    None if _raw_min_abs_funding.lower() == "off" else Decimal(_raw_min_abs_funding)
 )
 ADMIN_IDS = frozenset(
     value.strip() for value in os.getenv("TG_ADMIN_IDS", "").split(",") if value.strip()
@@ -43,11 +47,13 @@ class ScannerConfig:
     min_turnover_usdt: Decimal
     min_oi_turnover_ratio: Decimal
     max_oi_turnover_ratio: Decimal | None
+    min_abs_funding_percent: Decimal | None
 
 
 def default_config():
     return ScannerConfig(SCRAPE_INTERVAL, MIN_GAIN_PERCENT, MIN_TURNOVER_USDT,
-                         MIN_OI_TURNOVER_RATIO, MAX_OI_TURNOVER_RATIO)
+                         MIN_OI_TURNOVER_RATIO, MAX_OI_TURNOVER_RATIO,
+                         MIN_ABS_FUNDING_PERCENT)
 
 
 # --- PROMETHEUS METRICS ---
@@ -90,7 +96,12 @@ def config_values(config):
         "MIN_TURNOVER_USDT": config.min_turnover_usdt,
         "MIN_OI_TURNOVER_RATIO": config.min_oi_turnover_ratio,
         "MAX_OI_TURNOVER_RATIO": config.max_oi_turnover_ratio,
+        "MIN_ABS_FUNDING_PERCENT": config.min_abs_funding_percent,
     }
+
+
+def optional_decimal(value):
+    return None if value in (None, "off") else Decimal(value)
 
 
 def load_config():
@@ -102,8 +113,8 @@ def load_config():
         min_gain_percent=Decimal(values["MIN_GAIN_PERCENT"]),
         min_turnover_usdt=Decimal(values["MIN_TURNOVER_USDT"]),
         min_oi_turnover_ratio=Decimal(values["MIN_OI_TURNOVER_RATIO"]),
-        max_oi_turnover_ratio=(None if values["MAX_OI_TURNOVER_RATIO"] == "off"
-                                else Decimal(values["MAX_OI_TURNOVER_RATIO"])),
+        max_oi_turnover_ratio=optional_decimal(values["MAX_OI_TURNOVER_RATIO"]),
+        min_abs_funding_percent=optional_decimal(values["MIN_ABS_FUNDING_PERCENT"]),
     )
 
 
@@ -119,7 +130,11 @@ def validate_config(config):
             or (config.max_oi_turnover_ratio is not None and
                 (not config.max_oi_turnover_ratio.is_finite()
                  or config.max_oi_turnover_ratio > 1_000
-                 or config.max_oi_turnover_ratio < config.min_oi_turnover_ratio))):
+                 or config.max_oi_turnover_ratio < config.min_oi_turnover_ratio))
+            or (config.min_abs_funding_percent is not None and
+                (not config.min_abs_funding_percent.is_finite()
+                 or config.min_abs_funding_percent < 0
+                 or config.min_abs_funding_percent > 100))):
         raise ValueError("Settings are outside valid ranges")
 
 
@@ -142,6 +157,16 @@ async def health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text("✅")
 
 
+SETTINGS_COMMANDS_HELP = (
+    "/set_gain <percent> — minimum current day gain (e.g. /set_gain 20)\n"
+    "/set_turnover <USDT> — minimum 24h turnover (e.g. /set_turnover 1000000)\n"
+    "/set_min_oi_ratio <ratio> — minimum OI/turnover (0.10 = 10%)\n"
+    "/set_max_oi_ratio <ratio|off> — maximum ratio or disable it\n"
+    "/set_funding <percent|off> — minimum |funding| % (> value, e.g. /set_funding 0.02)\n"
+    "/set_interval <seconds> — scan interval (10–86400)"
+)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     with closing(get_db()) as conn, conn:
         conn.execute(
@@ -156,6 +181,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"OI/turnover ≥ {config.min_oi_turnover_ratio:.0%}."
         + (f" Maximum OI/turnover: {config.max_oi_turnover_ratio:.0%}."
            if config.max_oi_turnover_ratio is not None else "")
+        + (f" |Funding| > {config.min_abs_funding_percent}%."
+           if config.min_abs_funding_percent is not None else "")
         + f"\nScans run every {config.interval} seconds."
         + "\nEach ticker is sent at most once per UTC day. Use /settings and /help."
     )
@@ -165,18 +192,18 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         "Scanner commands:\n"
         "/settings — show current scanner settings\n"
-        "/set_gain <percent> — minimum current day gain\n"
-        "/set_turnover <USDT> — minimum 24h turnover\n"
-        "/set_min_oi_ratio <ratio> — minimum OI/turnover (0.10 = 10%)\n"
-        "/set_max_oi_ratio <ratio|off> — maximum ratio or disable it\n"
-        "/set_interval <seconds> — scan interval (10–86400)\n"
+        f"{SETTINGS_COMMANDS_HELP}\n"
         "Changes are restricted to configured Telegram admins."
     )
 
 
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
-        "Current scanner settings:\n" + format_settings(load_config()))
+        "Current scanner settings:\n"
+        + format_settings(load_config())
+        + "\n\nHow to set individual parameters (admins only):\n"
+        + SETTINGS_COMMANDS_HELP
+    )
 
 
 async def set_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, setting):
@@ -202,6 +229,9 @@ async def set_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, settin
         elif setting == "set_max_oi_ratio":
             updated = replace(current, max_oi_turnover_ratio=(
                 None if value.lower() == "off" else Decimal(value)))
+        elif setting == "set_funding":
+            updated = replace(current, min_abs_funding_percent=(
+                None if value.lower() == "off" else Decimal(value)))
         elif setting == "set_interval":
             updated = replace(current, interval=int(value))
         else:
@@ -210,7 +240,7 @@ async def set_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, settin
         save_config(updated)
     except (ValueError, InvalidOperation):
         await update.effective_message.reply_text(
-            "Invalid value. Use nonnegative numbers, keep max OI/turnover ≥ min, "
+            "Invalid value. Use nonnegative numbers (funding ≤ 100%), keep max OI/turnover ≥ min, "
             "and set the interval from 10 to 86400 seconds."
         )
         return
@@ -222,12 +252,15 @@ async def set_setting(update: Update, context: ContextTypes.DEFAULT_TYPE, settin
 def format_settings(config):
     max_ratio = ("off" if config.max_oi_turnover_ratio is None
                  else f"{config.max_oi_turnover_ratio} ({config.max_oi_turnover_ratio:.0%})")
+    min_funding = ("off" if config.min_abs_funding_percent is None
+                   else f"> {config.min_abs_funding_percent}%")
     return (
         f"Minimum gain: {config.min_gain_percent}%\n"
         f"Minimum turnover: {config.min_turnover_usdt} USDT\n"
         f"Minimum OI/turnover: {config.min_oi_turnover_ratio} "
         f"({config.min_oi_turnover_ratio:.0%})\n"
         f"Maximum OI/turnover: {max_ratio}\n"
+        f"Minimum |funding|: {min_funding}\n"
         f"Scan interval: {config.interval} seconds"
     )
 
@@ -286,6 +319,17 @@ def fetch_reference_price(symbol, timestamp):
     return price
 
 
+def passes_market_filters(turnover, ratio, funding, config):
+    """Return True if pre-history market filters (turnover, OI ratio, abs funding) pass."""
+    return (
+        turnover >= config.min_turnover_usdt
+        and ratio >= config.min_oi_turnover_ratio
+        and (config.max_oi_turnover_ratio is None or ratio <= config.max_oi_turnover_ratio)
+        and (config.min_abs_funding_percent is None
+             or abs(funding) > config.min_abs_funding_percent)
+    )
+
+
 def select_gainers(tickers, contracts, config=None):
     """Return sorted gainers and successfully evaluated symbols for scan statistics."""
     config = config or default_config()
@@ -310,9 +354,7 @@ def select_gainers(tickers, contracts, config=None):
                 raise ValueError("Invalid market values")
             oi = holdings * size * price
             ratio = oi / turnover if turnover else Decimal(0)
-            if (turnover < config.min_turnover_usdt or ratio < config.min_oi_turnover_ratio
-                    or (config.max_oi_turnover_ratio is not None
-                        and ratio > config.max_oi_turnover_ratio)):
+            if not passes_market_filters(turnover, ratio, funding, config):
                 evaluated.add(symbol)
                 continue
             reference = fetch_reference_price(symbol, ticker["timestamp"])
@@ -321,10 +363,7 @@ def select_gainers(tickers, contracts, config=None):
             logger.warning("Skipping invalid market data for %s", symbol)
             continue
         evaluated.add(symbol)
-        if (gain >= config.min_gain_percent and turnover >= config.min_turnover_usdt
-                and ratio >= config.min_oi_turnover_ratio
-                and (config.max_oi_turnover_ratio is None
-                     or ratio <= config.max_oi_turnover_ratio)):
+        if gain >= config.min_gain_percent and passes_market_filters(turnover, ratio, funding, config):
             gainers.append(dict(symbol=symbol, gain=gain, turnover=turnover, price=price,
                                 oi=oi, ratio=ratio, funding=funding))
     return sorted(gainers, key=lambda row: row["gain"], reverse=True), evaluated
@@ -428,7 +467,7 @@ def main():
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("settings", settings_command))
     for command in ("set_gain", "set_turnover", "set_min_oi_ratio",
-                    "set_max_oi_ratio", "set_interval"):
+                    "set_max_oi_ratio", "set_funding", "set_interval"):
         app.add_handler(CommandHandler(command, partial(set_setting, setting=command)))
     schedule_scraper(app, load_config().interval)
     logger.info("MEXC futures gainer bot started")
